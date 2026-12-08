@@ -675,8 +675,8 @@ footer .legal{font-size:12.5px;line-height:1.6;color:#8E8794;border-top:1px soli
 <script>
 /* ================= CONFIGURACIÓN (igual que la landing actual) =================
    CORREO_EQUIPO: buzón de FormSubmit (ya activado en la landing actual).
-   AVISO_LEAD_URL: aviso en segundo plano (solo nombre, ciudad y honeypot).
-   Conversión Google Ads «Formulario estudio gratuito»: solo tras success "true" de FormSubmit.
+   AVISO_LEAD_URL: servicio que guarda el lead completo (nombre, teléfono, web, gclid, utm) y envía un correo de respaldo si FormSubmit no confirma.
+   Conversión Google Ads «Formulario estudio gratuito»: cuando confirma el aviso-lead o FormSubmit (success "true"), una sola vez.
 ============================================================================== */
 const CORREO_EQUIPO = 'raul.zuara@gmail.com';
 const AVISO_LEAD_URL = 'https://aviso-lead-loang.onrender.com/api/aviso-lead';
@@ -705,18 +705,29 @@ function telValido(x){var d=String(x||'').replace(/\D/g,'');return d.length>=9&&
    var btn=f.querySelector('button[type=submit]'),txt=btn.innerHTML;
    enviando=true;btn.disabled=true;btn.innerHTML='Enviando… un momento';ok.style.display='none';err.style.display='none';
    var lento=setTimeout(function(){btn.innerHTML='Enviando… puede tardar unos segundos';},8000);
-   // Aviso en segundo plano (solo nombre y ciudad). No bloquea ni sustituye FormSubmit.
-   if(AVISO_LEAD_URL){var c1=('AbortController' in window)?new AbortController():null,t1=setTimeout(function(){if(c1)c1.abort();},4000);
-    fetch(AVISO_LEAD_URL,{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({nombre:datos['Nombre']||'',ciudad:'',website:v('website')}),keepalive:true,signal:c1?c1.signal:undefined}).catch(function(){}).then(function(){clearTimeout(t1);});}
+   // Dos vías en paralelo: (1) aviso-lead guarda el lead completo y responde enseguida; (2) FormSubmit envía el correo (puede tardar ~1 min).
+   // Cuando CUALQUIERA de las dos confirma, se muestra «Recibido» y se dispara la conversión (una sola vez).
+   // Solo se muestra error si fallan las dos. Si el navegador no confirma FormSubmit, el servidor envía el correo de respaldo.
+   var leadId=(window.crypto&&crypto.randomUUID)?crypto.randomUUID():(Date.now().toString(36)+Math.random().toString(36).slice(2));
+   var hecho=false,pend=AVISO_LEAD_URL?2:1;
+   var exito=function(){if(hecho)return;hecho=true;clearTimeout(lento);conv();f.querySelector('.fields').style.display='none';ok.style.display='block';f.reset();btn.innerHTML=txt;enviando=false;};
+   var fallo=function(x){if(window.console)console.warn('Vía de envío no completada:',x&&x.message);pend--;
+    if(pend<=0&&!hecho){clearTimeout(lento);btn.disabled=false;btn.innerHTML=txt;err.style.display='block';enviando=false;}};
+   if(AVISO_LEAD_URL){var c1=('AbortController' in window)?new AbortController():null,t1=setTimeout(function(){if(c1)c1.abort();},15000);
+    fetch(AVISO_LEAD_URL,{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify({id:leadId,nombre:datos['Nombre']||'',ciudad:'',telefono:datos['Teléfono']||'',web:v('web'),gclid:v('gclid'),utm:v('utm'),pagina:location.href,formulario:f.id||'',website:v('website')}),keepalive:true,signal:c1?c1.signal:undefined})
+     .then(function(r){clearTimeout(t1);if(!r.ok)throw new Error('HTTP '+r.status);return r.json();})
+     .then(function(j){if(j&&j.ok&&j.stored)exito();else throw new Error('Aviso sin confirmar');})
+     .catch(fallo);}
    var c2=('AbortController' in window)?new AbortController():null,t2=setTimeout(function(){if(c2)c2.abort();},90000);
    fetch('https://formsubmit.co/ajax/'+encodeURIComponent(CORREO_EQUIPO),{method:'POST',headers:{'Content-Type':'application/json','Accept':'application/json'},body:JSON.stringify(payload),signal:c2?c2.signal:undefined})
     .then(function(r){clearTimeout(t2);if(!r.ok)throw new Error('HTTP '+r.status);return r.text();})
     .then(function(t){var j={};try{j=JSON.parse(t);}catch(x){}
      // FormSubmit responde HTTP 200 también cuando falla: hay que mirar "success"
      if(String(j.success)!=='true')throw new Error(j.message||'Respuesta no válida');
-     clearTimeout(lento);conv();f.querySelector('.fields').style.display='none';ok.style.display='block';f.reset();btn.innerHTML=txt;enviando=false;})
-    .catch(function(x){if(window.console)console.warn('Envío del formulario no completado:',x&&x.message);
-     clearTimeout(lento);btn.disabled=false;btn.innerHTML=txt;err.style.display='block';enviando=false;});
+     // Avisa al servicio de que el correo ya salió (así no manda el respaldo)
+     if(AVISO_LEAD_URL){try{fetch(AVISO_LEAD_URL+'/confirmar',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({id:leadId}),keepalive:true}).catch(function(){});}catch(x){}}
+     exito();})
+    .catch(fallo);
   });
  });
  // Barra fija del móvil: se oculta mientras cualquier formulario está en pantalla (no tapa el botón de enviar)
